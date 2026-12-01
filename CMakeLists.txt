@@ -60,6 +60,8 @@ juce_add_plugin(DuckStart
     PRODUCT_NAME "DuckStart"
     VST3_CATEGORIES "Fx" "Dynamics"
     AU_MAIN_TYPE kAudioUnitType_MusicEffect
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "DuckStart uses audio input to process live audio in Standalone mode."
 )
 
 target_sources(DuckStart PRIVATE
@@ -88,6 +90,13 @@ PUBLIC
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
 )
+
+if(APPLE AND TARGET DuckStart_Standalone)
+    add_custom_command(TARGET DuckStart_Standalone POST_BUILD
+        COMMAND codesign --force --deep --sign - "$<TARGET_BUNDLE_DIR:DuckStart_Standalone>"
+        COMMENT "Ad-hoc signing DuckStart Standalone app bundle"
+    )
+endif()
 
 # Unit Tests for pure DSP engine
 enable_testing()

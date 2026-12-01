@@ -28,9 +28,6 @@ DuckStartAudioProcessorEditor::DuckStartAudioProcessorEditor(DuckStartAudioProce
       oscilloscope(p)
 {
     setLookAndFeel(&lookAndFeel);
-    setResizable(true, true);
-    setResizeLimits(700, 440, 1200, 760);
-    setSize(800, 500);
 
     addAndMakeVisible(oscilloscope);
 
@@ -134,6 +131,11 @@ DuckStartAudioProcessorEditor::DuckStartAudioProcessorEditor(DuckStartAudioProce
 
     syncSegmentedButtonsFromState();
     updateThresholdState();
+
+    // Must be called after all child components are initialized
+    setResizable(true, true);
+    setResizeLimits(700, 440, 1200, 760);
+    setSize(800, 500);
 }
 
 DuckStartAudioProcessorEditor::~DuckStartAudioProcessorEditor()
@@ -246,7 +248,9 @@ void DuckStartAudioProcessorEditor::resized()
     const int thumbW = (bottomBar.getWidth() - gap * (duckstart::kNumCurvePresets - 1)) / duckstart::kNumCurvePresets;
     for (int i = 0; i < duckstart::kNumCurvePresets; ++i)
     {
-        curveButtons[static_cast<std::size_t>(i)]->setBounds(bottomBar.removeFromLeft(thumbW));
+        auto cell = bottomBar.removeFromLeft(thumbW);
+        if (auto& btn = curveButtons[static_cast<std::size_t>(i)])
+            btn->setBounds(cell);
         bottomBar.removeFromLeft(gap);
     }
 
