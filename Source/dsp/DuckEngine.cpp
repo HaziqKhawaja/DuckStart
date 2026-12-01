@@ -31,6 +31,7 @@ void DuckEngine::prepare(double newSampleRate, int /*maxBlockSize*/) noexcept
     scReleaseCoeff = computeOnePoleCoeff(sampleRate, 18.0);
     retriggerHoldoffSamples = std::max(1, static_cast<int>(sampleRate * 0.035)); // 35 ms holdoff
 
+    crossover.prepare(sampleRate);
     reset();
 }
 
@@ -45,6 +46,12 @@ void DuckEngine::reset() noexcept
     retriggerCooldownSamples = 0;
     audioTriggerArmed = true;
 
+    crossover.reset();
+    smoothedSplitActive = 0.0f;
+    smoothedDuckLow = 1.0f;
+    smoothedDuckHigh = 0.0f;
+    crossoverWasBypassed = true;
+
     smoothedGain = 1.0f;
     triggerCount = 0;
 }
@@ -58,7 +65,8 @@ void DuckEngine::process(float* const* mainChannels,
                          const HostTiming& timing,
                          const MidiTriggerEvent* midiEvents,
                          std::size_t numMidiEvents,
-                         OscilloscopeBuffer* scope) noexcept
+                         OscilloscopeBuffer* scope,
+                         const CurveData* customCurve) noexcept
 {
     if (numSamples <= 0)
         return;
@@ -74,6 +82,25 @@ void DuckEngine::process(float* const* mainChannels,
     const float targetOutputGain = dbToLinear(std::clamp(params.outputGainDb, -12.0f, 6.0f));
     const float audioThreshLinear = dbToLinear(std::clamp(params.audioThresholdDb, -48.0f, 0.0f));
     const float audioRearmLinear = audioThreshLinear * 0.5f;
+
+    const bool useCustom = (params.curveIndex == kCustomCurveIndex && customCurve != nullptr && customCurve->numNodes >= 2);
+
+    const float targetSplitActive = (params.bandSplitMode != BandSplitMode::Off) ? 1.0f : 0.0f;
+    const float targetDuckLow = (params.bandSplitMode == BandSplitMode::DuckLow) ? 1.0f : 0.0f;
+    const float targetDuckHigh = (params.bandSplitMode == BandSplitMode::DuckHigh) ? 1.0f : 0.0f;
+
+    if (params.bandSplitMode != BandSplitMode::Off && crossoverWasBypassed)
+    {
+        crossover.reset();
+        crossover.snapFrequency(params.bandSplitFreqHz);
+        smoothedDuckLow = targetDuckLow;
+        smoothedDuckHigh = targetDuckHigh;
+        crossoverWasBypassed = false;
+    }
+    else
+    {
+        crossover.setTargetFrequency(params.bandSplitFreqHz);
+    }
 
     if (params.triggerMode != lastTriggerMode)
     {
@@ -97,6 +124,18 @@ void DuckEngine::process(float* const* mainChannels,
         smoothedMix += paramSmoothCoeff * (targetMix - smoothedMix);
         smoothedPhaseOffset += paramSmoothCoeff * (targetPhaseOffset - smoothedPhaseOffset);
         smoothedOutputGain += paramSmoothCoeff * (targetOutputGain - smoothedOutputGain);
+        smoothedSplitActive += paramSmoothCoeff * (targetSplitActive - smoothedSplitActive);
+        if (params.bandSplitMode != BandSplitMode::Off)
+        {
+            smoothedDuckLow += paramSmoothCoeff * (targetDuckLow - smoothedDuckLow);
+            smoothedDuckHigh += paramSmoothCoeff * (targetDuckHigh - smoothedDuckHigh);
+        }
+
+        const bool runCrossover = (params.bandSplitMode != BandSplitMode::Off) || (smoothedSplitActive > 1e-4f);
+        if (runCrossover)
+            crossover.advanceSample();
+        else
+            crossoverWasBypassed = true;
 
         // Compute sidechain peak for this sample (used for Audio trigger AND kick ghost scope)
         float scAbs = 0.0f;
@@ -174,7 +213,6 @@ void DuckEngine::process(float* const* mainChannels,
             }
             else
             {
-                // Idle: keep scope sweeping softly if desired or hold at 0
                 cyclePhase = freeRunningPhase;
                 freeRunningPhase += cyclesPerSample;
                 if (freeRunningPhase >= 1.0)
@@ -227,7 +265,8 @@ void DuckEngine::process(float* const* mainChannels,
         if (envActive)
         {
             const float evalPhase = wrapPhase01(static_cast<float>(cyclePhase) + smoothedPhaseOffset);
-            const float curveVal = evaluateCurve(params.curveIndex, evalPhase);
+            const float curveVal = useCustom ? evaluateCurveData(*customCurve, evalPhase)
+                                             : evaluateCurve(params.curveIndex, evalPhase);
             targetGain = 1.0f - smoothedMix * (1.0f - curveVal);
         }
 
@@ -235,9 +274,10 @@ void DuckEngine::process(float* const* mainChannels,
         const float slewCoeff = (targetGain < smoothedGain) ? gainDownSmoothCoeff : gainUpSmoothCoeff;
         smoothedGain += slewCoeff * (targetGain - smoothedGain);
 
-        const float totalGain = smoothedGain * smoothedOutputGain;
+        const float lowBandGain = 1.0f + smoothedDuckLow * (smoothedGain - 1.0f);
+        const float highBandGain = 1.0f + smoothedDuckHigh * (smoothedGain - 1.0f);
 
-        // Apply gain to main channels & collect scope peaks
+        // Apply gain (full-band or LR4 band-split) to main channels & collect scope peaks
         float dryAbs = 0.0f;
         float wetAbs = 0.0f;
         if (mainChannels != nullptr)
@@ -250,7 +290,17 @@ void DuckEngine::process(float* const* mainChannels,
                     if (!std::isfinite(sample))
                         sample = 0.0f;
 
-                    const float outSample = sample * totalGain;
+                    float duckedSample = sample * smoothedGain;
+                    if (runCrossover)
+                    {
+                        float low = 0.0f;
+                        float high = 0.0f;
+                        crossover.processSample(ch, sample, low, high);
+                        const float splitSample = low * lowBandGain + high * highBandGain;
+                        duckedSample += smoothedSplitActive * (splitSample - duckedSample);
+                    }
+
+                    const float outSample = duckedSample * smoothedOutputGain;
                     mainChannels[ch][i] = outSample;
 
                     dryAbs = std::max(dryAbs, std::abs(sample));

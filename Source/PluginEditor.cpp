@@ -17,7 +17,7 @@ void configureRotaryKnob(juce::Slider& slider,
     slider.getProperties().set("accentOrange", accentOrange);
 
     label.setJustificationType(juce::Justification::centred);
-    label.setFont(juce::Font(juce::FontOptions(11.0f).withStyle("Bold")));
+    label.setFont(juce::Font(juce::FontOptions(10.5f).withStyle("Bold")));
     label.setColour(juce::Label::textColourId, duckstart::ui::Palette::textMuted);
 }
 } // namespace
@@ -29,6 +29,11 @@ DuckStartAudioProcessorEditor::DuckStartAudioProcessorEditor(DuckStartAudioProce
 {
     setLookAndFeel(&lookAndFeel);
 
+    oscilloscope.onCustomCurveEdited = [this]
+    {
+        if (auto& customBtn = curveButtons[static_cast<std::size_t>(duckstart::kCustomCurveIndex)])
+            customBtn->repaint();
+    };
     addAndMakeVisible(oscilloscope);
 
     auto& apvts = audioProcessor.getAPVTS();
@@ -81,7 +86,7 @@ DuckStartAudioProcessorEditor::DuckStartAudioProcessorEditor(DuckStartAudioProce
     kickGhostAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         apvts, ParamIDs::showKickGhost, kickGhostButton);
 
-    // Rotary knobs
+    // Big Mix knob
     configureRotaryKnob(mixSlider, mixLabel, "%", false, false);
     mixLabel.setFont(juce::Font(juce::FontOptions(13.0f).withStyle("Bold")));
     mixLabel.setColour(juce::Label::textColourId, duckstart::ui::Palette::textPrimary);
@@ -90,6 +95,39 @@ DuckStartAudioProcessorEditor::DuckStartAudioProcessorEditor(DuckStartAudioProce
     mixAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
         apvts, ParamIDs::mix, mixSlider);
 
+    // Band Split card controls
+    bandSplitTitle.setJustificationType(juce::Justification::centredLeft);
+    bandSplitTitle.setFont(juce::Font(juce::FontOptions(10.0f).withStyle("Bold")));
+    bandSplitTitle.setColour(juce::Label::textColourId, duckstart::ui::Palette::textMuted);
+    addAndMakeVisible(bandSplitTitle);
+
+    const std::array<const char*, 3> splitLabels = {"OFF", "LOW", "HIGH"};
+    for (int i = 0; i < 3; ++i)
+    {
+        auto& btn = bandSplitButtons[static_cast<std::size_t>(i)];
+        btn.setButtonText(splitLabels[static_cast<std::size_t>(i)]);
+        btn.setMouseCursor(juce::MouseCursor::PointingHandCursor);
+        btn.onClick = [this, i]
+        {
+            if (auto* param = audioProcessor.getAPVTS().getParameter(ParamIDs::bandSplitMode))
+            {
+                param->beginChangeGesture();
+                param->setValueNotifyingHost(param->convertTo0to1(static_cast<float>(i)));
+                param->endChangeGesture();
+            }
+        };
+        addAndMakeVisible(btn);
+    }
+
+    configureRotaryKnob(splitFreqSlider, splitFreqLabel, " Hz", false, false);
+    splitFreqSlider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 68, 16);
+    splitFreqSlider.setNumDecimalPlacesToDisplay(0);
+    addAndMakeVisible(splitFreqSlider);
+    addAndMakeVisible(splitFreqLabel);
+    splitFreqAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
+        apvts, ParamIDs::bandSplitFreq, splitFreqSlider);
+
+    // Secondary knobs
     configureRotaryKnob(phaseSlider, phaseLabel, "%", true, false);
     addAndMakeVisible(phaseSlider);
     addAndMakeVisible(phaseLabel);
@@ -108,10 +146,22 @@ DuckStartAudioProcessorEditor::DuckStartAudioProcessorEditor(DuckStartAudioProce
     outputAttachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
         apvts, ParamIDs::outputGain, outputSlider);
 
-    // Preset curve thumbnails
-    for (int i = 0; i < duckstart::kNumCurvePresets; ++i)
+    // Bottom curve thumbnails: 8 factory presets + 9th Custom curve
+    for (int i = 0; i < duckstart::kTotalCurveChoices; ++i)
     {
-        auto btn = std::make_unique<duckstart::ui::CurveThumbnailButton>(i);
+        std::unique_ptr<duckstart::ui::CurveThumbnailButton> btn;
+        if (i < duckstart::kNumCurvePresets)
+        {
+            btn = std::make_unique<duckstart::ui::CurveThumbnailButton>(i);
+        }
+        else
+        {
+            btn = std::make_unique<duckstart::ui::CurveThumbnailButton>([this]
+            {
+                return audioProcessor.getCustomCurveSnapshot();
+            });
+        }
+
         btn->onClick = [this, i]
         {
             if (auto* param = audioProcessor.getAPVTS().getParameter(ParamIDs::curve))
@@ -128,14 +178,15 @@ DuckStartAudioProcessorEditor::DuckStartAudioProcessorEditor(DuckStartAudioProce
     apvts.addParameterListener(ParamIDs::triggerMode, this);
     apvts.addParameterListener(ParamIDs::loopLength, this);
     apvts.addParameterListener(ParamIDs::curve, this);
+    apvts.addParameterListener(ParamIDs::bandSplitMode, this);
 
     syncSegmentedButtonsFromState();
-    updateThresholdState();
+    updateContextualStates();
 
     // Must be called after all child components are initialized
     setResizable(true, true);
-    setResizeLimits(700, 440, 1200, 760);
-    setSize(800, 500);
+    setResizeLimits(760, 480, 1280, 800);
+    setSize(860, 540);
 }
 
 DuckStartAudioProcessorEditor::~DuckStartAudioProcessorEditor()
@@ -144,6 +195,7 @@ DuckStartAudioProcessorEditor::~DuckStartAudioProcessorEditor()
     apvts.removeParameterListener(ParamIDs::triggerMode, this);
     apvts.removeParameterListener(ParamIDs::loopLength, this);
     apvts.removeParameterListener(ParamIDs::curve, this);
+    apvts.removeParameterListener(ParamIDs::bandSplitMode, this);
     setLookAndFeel(nullptr);
 }
 
@@ -154,7 +206,7 @@ void DuckStartAudioProcessorEditor::parameterChanged(const juce::String&, float)
         if (safeThis != nullptr)
         {
             safeThis->syncSegmentedButtonsFromState();
-            safeThis->updateThresholdState();
+            safeThis->updateContextualStates();
         }
     });
 }
@@ -171,19 +223,33 @@ void DuckStartAudioProcessorEditor::syncSegmentedButtonsFromState()
     for (int i = 0; i < 4; ++i)
         loopButtons[static_cast<std::size_t>(i)].setToggleState(i == loopIdx, juce::dontSendNotification);
 
+    const int splitIdx = static_cast<int>(std::lround(apvts.getRawParameterValue(ParamIDs::bandSplitMode)->load()));
+    for (int i = 0; i < 3; ++i)
+        bandSplitButtons[static_cast<std::size_t>(i)].setToggleState(i == splitIdx, juce::dontSendNotification);
+
     const int curveIdx = static_cast<int>(std::lround(apvts.getRawParameterValue(ParamIDs::curve)->load()));
-    for (int i = 0; i < duckstart::kNumCurvePresets; ++i)
-        curveButtons[static_cast<std::size_t>(i)]->setToggleState(i == curveIdx, juce::dontSendNotification);
+    for (int i = 0; i < duckstart::kTotalCurveChoices; ++i)
+    {
+        if (auto& btn = curveButtons[static_cast<std::size_t>(i)])
+            btn->setToggleState(i == curveIdx, juce::dontSendNotification);
+    }
 }
 
-void DuckStartAudioProcessorEditor::updateThresholdState()
+void DuckStartAudioProcessorEditor::updateContextualStates()
 {
-    const int trigIdx = static_cast<int>(std::lround(
-        audioProcessor.getAPVTS().getRawParameterValue(ParamIDs::triggerMode)->load()));
+    auto& apvts = audioProcessor.getAPVTS();
+
+    const int trigIdx = static_cast<int>(std::lround(apvts.getRawParameterValue(ParamIDs::triggerMode)->load()));
     const bool audioMode = (trigIdx == 2);
     thresholdSlider.setEnabled(audioMode);
     thresholdSlider.setAlpha(audioMode ? 1.0f : 0.42f);
     thresholdLabel.setAlpha(audioMode ? 1.0f : 0.45f);
+
+    const int splitIdx = static_cast<int>(std::lround(apvts.getRawParameterValue(ParamIDs::bandSplitMode)->load()));
+    const bool splitActive = (splitIdx != 0);
+    splitFreqSlider.setEnabled(splitActive);
+    splitFreqSlider.setAlpha(splitActive ? 1.0f : 0.42f);
+    splitFreqLabel.setAlpha(splitActive ? 1.0f : 0.45f);
 }
 
 void DuckStartAudioProcessorEditor::paint(juce::Graphics& g)
@@ -204,6 +270,16 @@ void DuckStartAudioProcessorEditor::paint(juce::Graphics& g)
 
     g.setColour(duckstart::ui::Palette::accentCyan);
     g.drawText("START", 73, 12, 74, 30, juce::Justification::left);
+
+    // Band Split card container
+    if (!bandSplitCardBounds.isEmpty())
+    {
+        const auto card = bandSplitCardBounds.toFloat();
+        g.setColour(duckstart::ui::Palette::panelBg);
+        g.fillRoundedRectangle(card, 8.0f);
+        g.setColour(duckstart::ui::Palette::border);
+        g.drawRoundedRectangle(card, 8.0f, 1.0f);
+    }
 }
 
 void DuckStartAudioProcessorEditor::resized()
@@ -235,18 +311,18 @@ void DuckStartAudioProcessorEditor::resized()
     }
 
     // Kick ghost toggle aligned right
-    kickGhostButton.setBounds(header.removeFromRight(104));
+    kickGhostButton.setBounds(header.removeFromRight(106));
 
     // 2. Main content area
     area.reduce(14, 12);
 
-    // Bottom preset curve strip (80px)
+    // Bottom preset + Custom curve strip (82px)
     auto bottomBar = area.removeFromBottom(82);
     area.removeFromBottom(10);
 
     const int gap = 6;
-    const int thumbW = (bottomBar.getWidth() - gap * (duckstart::kNumCurvePresets - 1)) / duckstart::kNumCurvePresets;
-    for (int i = 0; i < duckstart::kNumCurvePresets; ++i)
+    const int thumbW = (bottomBar.getWidth() - gap * (duckstart::kTotalCurveChoices - 1)) / duckstart::kTotalCurveChoices;
+    for (int i = 0; i < duckstart::kTotalCurveChoices; ++i)
     {
         auto cell = bottomBar.removeFromLeft(thumbW);
         if (auto& btn = curveButtons[static_cast<std::size_t>(i)])
@@ -254,21 +330,46 @@ void DuckStartAudioProcessorEditor::resized()
         bottomBar.removeFromLeft(gap);
     }
 
-    // Right control column (210px)
-    auto rightCol = area.removeFromRight(216);
+    // Right control column (236px)
+    auto rightCol = area.removeFromRight(236);
     area.removeFromRight(12);
 
     // Center oscilloscope
     oscilloscope.setBounds(area);
 
-    // Big Mix knob on top of right column
-    auto mixArea = rightCol.removeFromTop(static_cast<int>(static_cast<float>(rightCol.getHeight()) * 0.56f));
+    // Big Mix knob on top (~42% of right column height)
+    const int totalRightH = rightCol.getHeight();
+    auto mixArea = rightCol.removeFromTop(static_cast<int>(static_cast<float>(totalRightH) * 0.42f));
     mixLabel.setBounds(mixArea.removeFromTop(18));
-    mixSlider.setBounds(mixArea.reduced(18, 0));
+    mixSlider.setBounds(mixArea.reduced(24, 0));
 
     rightCol.removeFromTop(6);
 
-    // Three secondary knobs across bottom of right column
+    // Middle Band Split card (~27% of right column height, minimum 90px)
+    const int splitCardH = std::max(88, static_cast<int>(static_cast<float>(totalRightH) * 0.27f));
+    bandSplitCardBounds = rightCol.removeFromTop(splitCardH);
+    auto splitInner = bandSplitCardBounds.reduced(8, 6);
+
+    auto freqBox = splitInner.removeFromRight(84);
+    splitInner.removeFromRight(6);
+
+    splitFreqLabel.setBounds(freqBox.removeFromTop(14));
+    splitFreqSlider.setBounds(freqBox);
+
+    bandSplitTitle.setBounds(splitInner.removeFromTop(16));
+    splitInner.removeFromTop(6);
+
+    auto splitBtnRow = splitInner.removeFromTop(26);
+    const int splitBtnW = (splitBtnRow.getWidth() - 8) / 3;
+    for (int i = 0; i < 3; ++i)
+    {
+        bandSplitButtons[static_cast<std::size_t>(i)].setBounds(splitBtnRow.removeFromLeft(splitBtnW));
+        splitBtnRow.removeFromLeft(4);
+    }
+
+    rightCol.removeFromTop(8);
+
+    // Bottom three secondary knobs across bottom of right column
     const int subKnobW = rightCol.getWidth() / 3;
     auto placeSmallKnob = [](juce::Rectangle<int> box, juce::Label& lbl, juce::Slider& sld)
     {

@@ -17,6 +17,10 @@ DuckStartAudioProcessor::DuckStartAudioProcessor()
     phaseOffsetParam    = apvts.getRawParameterValue(ParamIDs::phaseOffset);
     audioThresholdParam = apvts.getRawParameterValue(ParamIDs::audioThreshold);
     outputGainParam     = apvts.getRawParameterValue(ParamIDs::outputGain);
+    bandSplitModeParam  = apvts.getRawParameterValue(ParamIDs::bandSplitMode);
+    bandSplitFreqParam  = apvts.getRawParameterValue(ParamIDs::bandSplitFreq);
+
+    customCurveStore.tryLoadIfNewer(audioThreadCustomCurve, audioThreadCustomCurveSeq);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout DuckStartAudioProcessor::createParameterLayout()
@@ -34,6 +38,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DuckStartAudioProcessor::cre
     for (int i = 0; i < duckstart::kNumCurvePresets; ++i)
         curveNames.add(juce::String(duckstart::kCurvePresets[static_cast<std::size_t>(i)].name.data(),
                                     duckstart::kCurvePresets[static_cast<std::size_t>(i)].name.size()));
+    curveNames.add("Custom");
 
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
         juce::ParameterID{ParamIDs::curve, 1},
@@ -79,7 +84,35 @@ juce::AudioProcessorValueTreeState::ParameterLayout DuckStartAudioProcessor::cre
         "Kick Ghost",
         true));
 
+    params.push_back(std::make_unique<juce::AudioParameterChoice>(
+        juce::ParameterID{ParamIDs::bandSplitMode, 1},
+        "Band Split",
+        juce::StringArray{"Off", "Low", "High"},
+        0));
+
+    juce::NormalisableRange<float> splitFreqRange(40.0f, 4000.0f, 1.0f);
+    splitFreqRange.setSkewForCentre(250.0f);
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ParamIDs::bandSplitFreq, 1},
+        "Split Freq",
+        splitFreqRange,
+        200.0f,
+        juce::AudioParameterFloatAttributes().withLabel("Hz")));
+
     return {params.begin(), params.end()};
+}
+
+void DuckStartAudioProcessor::setCustomCurve(const duckstart::CurveData& data)
+{
+    customCurveStore.store(data);
+}
+
+duckstart::CurveData DuckStartAudioProcessor::getActiveCurveSnapshot() const noexcept
+{
+    const int idx = static_cast<int>(std::lround(curveParam->load(std::memory_order_relaxed)));
+    if (idx == duckstart::kCustomCurveIndex)
+        return customCurveStore.loadSnapshot();
+    return duckstart::makePresetCurve(idx);
 }
 
 void DuckStartAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
@@ -187,6 +220,9 @@ void DuckStartAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
         }
     }
 
+    // Refresh custom curve snapshot lock-free when updated on UI/state thread
+    customCurveStore.tryLoadIfNewer(audioThreadCustomCurve, audioThreadCustomCurveSeq);
+
     // Build engine parameter snapshot
     duckstart::EngineParams params;
     params.mix = mixParam->load(std::memory_order_relaxed) * 0.01f;
@@ -198,6 +234,9 @@ void DuckStartAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
     params.phaseOffset = phaseOffsetParam->load(std::memory_order_relaxed) * 0.01f;
     params.audioThresholdDb = audioThresholdParam->load(std::memory_order_relaxed);
     params.outputGainDb = outputGainParam->load(std::memory_order_relaxed);
+    params.bandSplitMode = static_cast<duckstart::BandSplitMode>(
+        static_cast<int>(std::lround(bandSplitModeParam->load(std::memory_order_relaxed))));
+    params.bandSplitFreqHz = bandSplitFreqParam->load(std::memory_order_relaxed);
 
     engine.process(mainPtrs.data(),
                    numMainChannels,
@@ -208,7 +247,8 @@ void DuckStartAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juc
                    timing,
                    midiEvents.data(),
                    numMidiEvents,
-                   &scopeBuffer);
+                   &scopeBuffer,
+                   &audioThreadCustomCurve);
 }
 
 juce::AudioProcessorEditor* DuckStartAudioProcessor::createEditor()
@@ -219,8 +259,20 @@ juce::AudioProcessorEditor* DuckStartAudioProcessor::createEditor()
 void DuckStartAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     const auto state = apvts.copyState();
-    if (const auto xml = state.createXml())
+    if (auto xml = state.createXml())
+    {
+        const auto customCurve = customCurveStore.loadSnapshot();
+        auto* curveEl = xml->createNewChildElement("CustomCurve");
+        for (std::size_t i = 0; i < customCurve.numNodes; ++i)
+        {
+            auto* nodeEl = curveEl->createNewChildElement("Node");
+            nodeEl->setAttribute("x", static_cast<double>(customCurve.nodes[i].x));
+            nodeEl->setAttribute("y", static_cast<double>(customCurve.nodes[i].y));
+            nodeEl->setAttribute("tension", static_cast<double>(customCurve.nodes[i].tension));
+        }
+
         copyXmlToBinary(*xml, destData);
+    }
 }
 
 void DuckStartAudioProcessor::setStateInformation(const void* data, int sizeInBytes)
@@ -228,7 +280,32 @@ void DuckStartAudioProcessor::setStateInformation(const void* data, int sizeInBy
     if (const auto xml = getXmlFromBinary(data, sizeInBytes))
     {
         if (xml->hasTagName(apvts.state.getType()))
-            apvts.replaceState(juce::ValueTree::fromXml(*xml));
+        {
+            if (const auto* curveEl = xml->getChildByName("CustomCurve"))
+            {
+                duckstart::CurveData loaded{};
+                loaded.numNodes = 0;
+                for (const auto* nodeEl : curveEl->getChildWithTagNameIterator("Node"))
+                {
+                    if (loaded.numNodes >= duckstart::kMaxCurveNodes)
+                        break;
+                    duckstart::CurveNode n{};
+                    n.x = static_cast<float>(nodeEl->getDoubleAttribute("x", 0.0));
+                    n.y = static_cast<float>(nodeEl->getDoubleAttribute("y", 1.0));
+                    n.tension = static_cast<float>(nodeEl->getDoubleAttribute("tension", 0.0));
+                    loaded.nodes[loaded.numNodes++] = n;
+                }
+                if (loaded.numNodes >= 2)
+                    customCurveStore.store(loaded);
+            }
+
+            // Strip CustomCurve before handing XML to APVTS ValueTree so APVTS state stays clean
+            auto apvtsXml = std::make_unique<juce::XmlElement>(*xml);
+            if (auto* curveChild = apvtsXml->getChildByName("CustomCurve"))
+                apvtsXml->removeChildElement(curveChild, true);
+
+            apvts.replaceState(juce::ValueTree::fromXml(*apvtsXml));
+        }
     }
 }
 

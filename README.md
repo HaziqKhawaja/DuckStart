@@ -7,8 +7,9 @@ A Kickstart 2–inspired tempo-synced volume ducking plugin built with **C++20**
   - **Sync**: Locks to DAW transport PPQ (with free-running fallback in Standalone/stopped transport).
   - **MIDI**: Sample-accurate one-shot ducking triggered by incoming MIDI notes.
   - **Audio Sidechain**: Routes an external kick track via the optional stereo Sidechain bus with adjustable threshold and anti-double-trigger holdoff.
-- **8 Preset Ducking Curves**: Visual bottom curve bar (*Classic*, *Tight*, *Deep Chain*, *Sub Free*, *Freeform S*, *Sharp Cut*, *Gentle*, *Double*).
-- **Real-Time 60 FPS Oscilloscope**: Lock-free phase-synchronized waveform display showing dry input, ducked wet output, active gain curve, and toggleable **Kick Ghost** sidechain overlay. Drag horizontally directly on the scope to shift phase offset (double-click to reset).
+- **8 Preset Curves + Custom Draggable Curve Editor**: Visual bottom curve bar (*Classic*, *Tight*, *Deep Chain*, *Sub Free*, *Freeform S*, *Sharp Cut*, *Gentle*, *Double*, plus a live *Custom* slot). Drag nodes directly on the oscilloscope, drag midpoint diamond handles to bend segment curvature, double-click to add nodes, and right-click (or double-click a node) to delete. Custom shapes persist in DAW project/preset state via a lock-free audio snapshot store.
+- **Band Split Crossover (24 dB/oct Linkwitz-Riley)**: Phase-coherent LR4 TPT SVF crossover (`Off` / `Low` / `High`, 40 Hz – 4 kHz) so you can duck only the low end (leaving highs crisp) or duck only the highs while keeping sub intact.
+- **Real-Time 60 FPS Oscilloscope**: Lock-free phase-synchronized waveform display showing dry input, ducked wet output, active gain curve, and toggleable **Kick Ghost** sidechain overlay. Drag horizontally on empty scope background to shift phase offset.
 - **Anti-Click Smoothing**: Fast asymmetric gain slew prevents clicks on sharp beat wraps and mid-cycle retriggers.
 
 ---

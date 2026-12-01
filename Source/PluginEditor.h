@@ -24,12 +24,12 @@ public:
 private:
     void parameterChanged(const juce::String& parameterID, float newValue) override;
     void syncSegmentedButtonsFromState();
-    void updateThresholdState();
+    void updateContextualStates();
 
     DuckStartAudioProcessor& audioProcessor;
     duckstart::ui::DuckLookAndFeel lookAndFeel;
 
-    // Oscilloscope centerpiece
+    // Oscilloscope centerpiece (with interactive draggable curve nodes & tension handles)
     duckstart::ui::OscilloscopeView oscilloscope;
 
     // Trigger mode selector (Sync | MIDI | Audio)
@@ -42,11 +42,20 @@ private:
     juce::TextButton kickGhostButton{"KICK GHOST"};
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> kickGhostAttachment;
 
-    // Right-column knobs (Big Mix + Phase Offset + SC Threshold + Output Gain)
+    // Right-column Big Mix knob
     juce::Slider mixSlider;
     juce::Label mixLabel{"", "MIX"};
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> mixAttachment;
 
+    // Right-column Band Split card (Off | Low | High + Crossover Frequency knob)
+    juce::Rectangle<int> bandSplitCardBounds;
+    juce::Label bandSplitTitle{"", "BAND SPLIT (24 dB/OCT)"};
+    std::array<juce::TextButton, 3> bandSplitButtons;
+    juce::Slider splitFreqSlider;
+    juce::Label splitFreqLabel{"", "CROSSOVER"};
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> splitFreqAttachment;
+
+    // Right-column secondary knobs (Phase Offset + SC Threshold + Output Gain)
     juce::Slider phaseSlider;
     juce::Label phaseLabel{"", "PHASE"};
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> phaseAttachment;
@@ -59,8 +68,8 @@ private:
     juce::Label outputLabel{"", "OUTPUT"};
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> outputAttachment;
 
-    // Bottom 8 visual preset curve thumbnails
-    std::array<std::unique_ptr<duckstart::ui::CurveThumbnailButton>, duckstart::kNumCurvePresets> curveButtons;
+    // Bottom 8 preset curves + 9th live Custom curve thumbnail
+    std::array<std::unique_ptr<duckstart::ui::CurveThumbnailButton>, duckstart::kTotalCurveChoices> curveButtons;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DuckStartAudioProcessorEditor)
 };

@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "dsp/DuckCurve.h"
 #include "dsp/DuckEngine.h"
 #include "dsp/OscilloscopeBuffer.h"
 
@@ -15,6 +16,8 @@ inline constexpr const char* phaseOffset    = "phaseOffset";
 inline constexpr const char* audioThreshold = "audioThreshold";
 inline constexpr const char* outputGain     = "outputGain";
 inline constexpr const char* showKickGhost  = "showKickGhost";
+inline constexpr const char* bandSplitMode  = "bandSplitMode";
+inline constexpr const char* bandSplitFreq  = "bandSplitFreq";
 } // namespace ParamIDs
 
 class DuckStartAudioProcessor final : public juce::AudioProcessor
@@ -53,12 +56,25 @@ public:
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
     const duckstart::OscilloscopeBuffer& getOscilloscopeBuffer() const noexcept { return scopeBuffer; }
 
+    // Thread-safe custom curve access for UI & persistence
+    duckstart::CurveData getCustomCurveSnapshot() const noexcept { return customCurveStore.loadSnapshot(); }
+    uint32_t getCustomCurveVersion() const noexcept { return customCurveStore.getVersion(); }
+    void setCustomCurve(const duckstart::CurveData& data);
+
+    /** Returns the active curve's nodes (either the selected preset or the live custom curve). */
+    duckstart::CurveData getActiveCurveSnapshot() const noexcept;
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
 private:
     juce::AudioProcessorValueTreeState apvts;
     duckstart::DuckEngine engine;
     duckstart::OscilloscopeBuffer scopeBuffer;
+
+    // Lock-free custom curve transfer from UI/state thread to audio thread
+    duckstart::AtomicCurveStore customCurveStore;
+    duckstart::CurveData audioThreadCustomCurve = duckstart::makePresetCurve(0);
+    uint32_t audioThreadCustomCurveSeq = 0;
 
     // Cached atomic parameter pointers (safe to read on audio thread)
     std::atomic<float>* mixParam            = nullptr;
@@ -68,6 +84,8 @@ private:
     std::atomic<float>* phaseOffsetParam    = nullptr;
     std::atomic<float>* audioThresholdParam = nullptr;
     std::atomic<float>* outputGainParam     = nullptr;
+    std::atomic<float>* bandSplitModeParam  = nullptr;
+    std::atomic<float>* bandSplitFreqParam  = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(DuckStartAudioProcessor)
 };

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "BandSplitCrossover.h"
 #include "DuckCurve.h"
 #include "OscilloscopeBuffer.h"
 
@@ -22,6 +23,13 @@ enum class LoopLength : int
     Quarter = 1, // 1/4 note (1.0 beat)
     Half = 2,    // 1/2 note (2.0 beats)
     OneBar = 3   // 1 bar    (4.0 beats)
+};
+
+enum class BandSplitMode : int
+{
+    Off = 0,     // Full-band ducking
+    DuckLow = 1, // Duck below crossover frequency, leave highs untouched
+    DuckHigh = 2 // Duck above crossover frequency, leave lows untouched
 };
 
 inline double loopLengthToBeats(LoopLength len) noexcept
@@ -52,13 +60,15 @@ struct MidiTriggerEvent
 
 struct EngineParams
 {
-    float mix = 0.75f;                  // [0.0, 1.0]
-    int curveIndex = 0;                 // [0, kNumCurvePresets - 1]
+    float mix = 0.75f;                              // [0.0, 1.0]
+    int curveIndex = 0;                             // [0, kNumCurvePresets - 1] or kCustomCurveIndex
     TriggerMode triggerMode = TriggerMode::Sync;
     LoopLength loopLength = LoopLength::Quarter;
-    float phaseOffset = 0.0f;           // [-0.5, 0.5]
-    float audioThresholdDb = -18.0f;    // [-48.0, 0.0]
-    float outputGainDb = 0.0f;          // [-12.0, 6.0]
+    float phaseOffset = 0.0f;                       // [-0.5, 0.5]
+    float audioThresholdDb = -18.0f;                // [-48.0, 0.0]
+    float outputGainDb = 0.0f;                      // [-12.0, 6.0]
+    BandSplitMode bandSplitMode = BandSplitMode::Off;
+    float bandSplitFreqHz = 200.0f;                 // [40.0, 4000.0]
 };
 
 /**
@@ -74,6 +84,7 @@ public:
      * Process an audio block in-place on mainChannels.
      * sidechainChannels may be nullptr (or numSidechainChannels == 0) if no sidechain bus is routed.
      * midiEvents must be sorted by ascending sampleOffset.
+     * customCurve is evaluated whenever params.curveIndex == kCustomCurveIndex (and non-null).
      */
     void process(float* const* mainChannels,
                  int numMainChannels,
@@ -84,7 +95,8 @@ public:
                  const HostTiming& timing,
                  const MidiTriggerEvent* midiEvents,
                  std::size_t numMidiEvents,
-                 OscilloscopeBuffer* scope = nullptr) noexcept;
+                 OscilloscopeBuffer* scope = nullptr,
+                 const CurveData* customCurve = nullptr) noexcept;
 
     // Inspection helpers for unit tests
     double getCurrentPhase() const noexcept { return lastCyclePhase; }
@@ -111,6 +123,13 @@ private:
     int retriggerCooldownSamples = 0;
     int retriggerHoldoffSamples = 0;
     bool audioTriggerArmed = true;
+
+    // Band Split 24 dB/oct Linkwitz-Riley crossover
+    BandSplitCrossover crossover;
+    float smoothedSplitActive = 0.0f;
+    float smoothedDuckLow = 1.0f;
+    float smoothedDuckHigh = 0.0f;
+    bool crossoverWasBypassed = true;
 
     // Smoothers (anti-click & zipper-free parameters)
     float smoothedMix = 0.75f;

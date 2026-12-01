@@ -29,6 +29,7 @@ endif()
 
 # Pure DSP static library (zero JUCE GUI dependency; easy to unit-test)
 add_library(DuckStartDSP STATIC
+    Source/dsp/BandSplitCrossover.h
     Source/dsp/DuckCurve.h
     Source/dsp/DuckEngine.h
     Source/dsp/DuckEngine.cpp
