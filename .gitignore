@@ -1,0 +1,17 @@
+# Build artifacts
+build/
+cmake-build-*/
+out/
+
+# Local third-party checkout (CMake falls back to FetchContent if absent)
+external/
+
+# macOS & IDE metadata
+.DS_Store
+.vscode/
+.idea/
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+*.swp
+*.swo
