@@ -40,6 +40,8 @@ target_include_directories(DuckStartDSP PUBLIC
 )
 
 # Audio Plugin target (VST3, AU on macOS, and Standalone)
+option(DUCKSTART_COPY_PLUGIN "Automatically copy built plugins into system plugin folders" ON)
+
 set(PLUGIN_FORMATS VST3 Standalone)
 if(APPLE)
     list(APPEND PLUGIN_FORMATS AU)
@@ -53,7 +55,7 @@ juce_add_plugin(DuckStart
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
-    COPY_PLUGIN_AFTER_BUILD TRUE
+    COPY_PLUGIN_AFTER_BUILD ${DUCKSTART_COPY_PLUGIN}
     PLUGIN_MANUFACTURER_CODE Dkst
     PLUGIN_CODE Dkst
     FORMATS ${PLUGIN_FORMATS}
